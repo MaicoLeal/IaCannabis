@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 import { Client } from "pg";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -56,7 +56,7 @@ const DEMO_USERS: DemoUserSpec[] = [
 ];
 
 async function ensureAuthUser(
-  supabaseAdmin: ReturnType<typeof createClient>,
+  supabaseAdmin: SupabaseClient,
   spec: DemoUserSpec
 ): Promise<string> {
   const { data: listed, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
