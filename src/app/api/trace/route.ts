@@ -116,7 +116,7 @@ export async function GET(request: Request) {
   if (lErr) return mapDbErrorToResponse(lErr);
 
   if (lot) {
-    const [motherRes, movementsRes, delItemsRes, eventsRes, motherEventsRes, limitsRes] =
+    const [motherRes, movementsRes, delItemsRes, eventsRes, motherEventsRes, limitsRes, retEventsRes] =
       await Promise.all([
         supabase
           .from("mother_plants")
@@ -145,6 +145,11 @@ export async function GET(request: Request) {
           .eq("target_id", lot.mother_plant_id)
           .order("occurred_at", { ascending: true }),
         supabase.from("operational_limits").select("*").eq("active", true),
+        supabase
+          .from("lot_retention_events")
+          .select("*, actor:profiles!lot_retention_events_actor_id_fkey(full_name)")
+          .eq("lot_id", lot.lot_id)
+          .order("occurred_at", { ascending: false }),
       ]);
 
     return NextResponse.json({
@@ -155,6 +160,7 @@ export async function GET(request: Request) {
       mother_plant: motherRes.data,
       movements: movementsRes.data ?? [],
       delivery_items: delItemsRes.data ?? [],
+      retention_events: retEventsRes.data ?? [],
       events: eventsRes.data ?? [],
       mother_events: motherEventsRes.data ?? [],
       limit_evaluation: evaluateOperationalLimit(

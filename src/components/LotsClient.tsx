@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Boxes, Plus, RotateCcw, ShieldCheck } from "lucide-react";
+import { Boxes, Lock, Plus, RotateCcw, ShieldCheck, Unlock } from "lucide-react";
 import { asuncionInputToUtcIso, formatAsuncionDateTime, utcToAsuncionInputValue } from "@/domain/time";
 import type { UserRole } from "@/domain/types";
 import { canPerform, PERMISSIONS } from "@/domain/rbac";
@@ -44,6 +44,10 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
   // Reversal form
   const [reverseMovId, setReverseMovId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState("");
+
+  // Retention form
+  const [retentionLotId, setRetentionLotId] = useState<string | null>(null);
+  const [retentionReason, setRetentionReason] = useState("");
 
   const load = useCallback(async () => {
     const params = new URLSearchParams();
@@ -167,6 +171,38 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
       });
     } else {
       setBanner({ kind: "err", text: result.error ?? "No se pudo estornar." });
+    }
+  }
+
+  async function handleToggleRetention(e: React.FormEvent, lotId: string, nextRetain: boolean) {
+    e.preventDefault();
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/lots/${lotId}/retention`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          retain: nextRetain,
+          reason: retentionReason.trim(),
+          occurred_at: new Date().toISOString(),
+        }),
+      });
+      const j = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setBanner({ kind: "err", text: j.error ?? "No se pudo cambiar el estado de retención." });
+        return;
+      }
+      setBanner({
+        kind: "server",
+        text: nextRetain
+          ? "Guardado en el servidor: lote RETENIDO (expedición bloqueada)."
+          : "Guardado en el servidor: retención levantada.",
+      });
+      setRetentionLotId(null);
+      setRetentionReason("");
+      await load();
+    } catch {
+      setBanner({ kind: "err", text: "Sin conexión: la retención requiere validación en línea." });
     }
   }
 
@@ -320,17 +356,35 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
       <section className="space-y-3">
         {lots.map((l) => {
           const limitEval = l.limit_evaluation as { configured: boolean; displayText: string };
+          const isRetained = Boolean(l.is_retained);
           return (
-            <div key={String(l.lot_id)} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div
+              key={String(l.lot_id)}
+              className={`bg-white rounded-2xl border p-4 shadow-sm space-y-3 ${
+                isRetained ? "border-rose-300 bg-rose-50/20" : "border-slate-200"
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <Link
-                    href={`/q/${encodeURIComponent(String(l.lot_code))}`}
-                    className="text-base font-extrabold text-emerald-800 hover:underline"
-                  >
-                    {String(l.lot_code)}
-                  </Link>{" "}
-                  <span className="text-xs text-slate-500">(QR: {String(l.lot_qr_code)})</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={`/q/${encodeURIComponent(String(l.lot_code))}`}
+                      className="text-base font-extrabold text-emerald-800 hover:underline"
+                    >
+                      {String(l.lot_code)}
+                    </Link>
+                    <span className="text-xs text-slate-500">(QR: {String(l.lot_qr_code)})</span>
+                    {isRetained && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-300 text-rose-900 text-[11px] font-extrabold uppercase">
+                        RETENIDO — No expedible
+                      </span>
+                    )}
+                  </div>
+                  {isRetained && Boolean(l.retention_reason) && (
+                    <div className="text-xs text-rose-800 mt-0.5">
+                      Motivo de retención: <strong>{String(l.retention_reason)}</strong>
+                    </div>
+                  )}
                   <div className="text-xs sm:text-sm text-slate-700">
                     Madre: <strong>{String(l.mother_plant_code)}</strong> · Genética:{" "}
                     <strong>{String(l.genetic_code)}</strong> ({String(l.genetic_name)}) · Sector: {String(l.sector_code)}
@@ -343,19 +397,38 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
                 </div>
 
                 {canQuality && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveLotId(String(l.lot_id));
-                      setMovType("liberacion");
-                      setMovQty("");
-                      setMovReason("");
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
-                  >
-                    <ShieldCheck className="w-4 h-4" />
-                    Evaluar / Liberar / Descartar
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveLotId(String(l.lot_id));
+                        setRetentionLotId(null);
+                        setMovType("liberacion");
+                        setMovQty("");
+                        setMovReason("");
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      Evaluar / Liberar / Descartar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRetentionLotId(String(l.lot_id));
+                        setActiveLotId(null);
+                        setRetentionReason("");
+                      }}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold ${
+                        isRetained
+                          ? "bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+                          : "bg-rose-50 border border-rose-300 text-rose-900 hover:bg-rose-100"
+                      }`}
+                    >
+                      {isRetained ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                      {isRetained ? "Levantar retención" : "Retener"}
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -374,10 +447,50 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
                   <div className="text-lg font-extrabold text-rose-950">{String(l.descartada)}</div>
                 </div>
                 <div className="p-2 rounded-xl bg-sky-50 border border-sky-200">
-                  <div className="text-sky-800 font-medium">Entregada</div>
+                  <div className="text-sky-800 font-medium">Expedido</div>
                   <div className="text-lg font-extrabold text-sky-950">{String(l.entregada)}</div>
+                  <div className="text-[10px] text-sky-900 mt-0.5">
+                    Recib.: {String(l.recibido_total ?? 0)} · Pend.: {String(l.pendiente_recepcion_total ?? 0)}
+                    {Number(l.divergencia_total ?? 0) > 0 ? ` · Div.: ${String(l.divergencia_total)}` : ""}
+                  </div>
                 </div>
               </div>
+
+              {retentionLotId === String(l.lot_id) && (
+                <form
+                  onSubmit={(e) => void handleToggleRetention(e, String(l.lot_id), !isRetained)}
+                  className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2"
+                >
+                  <div className="text-xs font-bold text-rose-950">
+                    {isRetained
+                      ? `Levantar retención en ${String(l.lot_code)}`
+                      : `Retener lote ${String(l.lot_code)} (bloqueará toda expedición)`}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      required
+                      minLength={3}
+                      value={retentionReason}
+                      onChange={(e) => setRetentionReason(e.target.value)}
+                      placeholder="Motivo obligatorio"
+                      className="flex-1 min-w-[220px] px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white text-xs sm:text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3.5 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-semibold"
+                    >
+                      Confirmar en el servidor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRetentionLotId(null)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {activeLotId === String(l.lot_id) && (
                 <form

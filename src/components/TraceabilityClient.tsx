@@ -2,16 +2,40 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Download, Printer, QrCode, Search } from "lucide-react";
+import { Download, Lock, Printer, QrCode, Search, ShieldAlert, Unlock } from "lucide-react";
 import { formatAsuncionDateTime } from "@/domain/time";
+import type { UserRole } from "@/domain/types";
+import { canPerform, PERMISSIONS } from "@/domain/rbac";
 
 type AnyObj = Record<string, unknown>;
 
-export function TraceabilityClient({ initialCode = "" }: { initialCode?: string }) {
+export function TraceabilityClient({
+  initialCode = "",
+  userRole = "consulta",
+}: {
+  initialCode?: string;
+  userRole?: UserRole;
+}) {
   const [query, setQuery] = useState(initialCode);
   const [result, setResult] = useState<AnyObj | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Lot retention form state (on lot ficha)
+  const [showRetentionForm, setShowRetentionForm] = useState(false);
+  const [retentionReason, setRetentionReason] = useState("");
+  const [retentionBusy, setRetentionBusy] = useState(false);
+
+  // Delivery receipt form state (on lot ficha)
+  const [receiptTargetItem, setReceiptTargetItem] = useState<{
+    deliveryId: string;
+    deliveryItemId: string;
+    dispatchedQty: number;
+  } | null>(null);
+  const [receivedQtyInput, setReceivedQtyInput] = useState("");
+  const [discrepancyReasonInput, setDiscrepancyReasonInput] = useState("");
+  const [receiptBusy, setReceiptBusy] = useState(false);
 
   // CSV Export filters
   const [csvFrom, setCsvFrom] = useState("");
@@ -61,6 +85,88 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
   }
 
   const entityType = result ? String(result.entity_type) : null;
+  const canRetain = canPerform(userRole, PERMISSIONS.releaseOrDiscardLot);
+  const canConfirmReceipt = canPerform(userRole, PERMISSIONS.recordEvent);
+  const showDemoHints = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
+  async function handleToggleRetention(lotId: string, retain: boolean) {
+    setActionMsg(null);
+    setRetentionBusy(true);
+    try {
+      const res = await fetch(`/api/lots/${lotId}/retention`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          retain,
+          reason: retentionReason.trim(),
+          occurred_at: new Date().toISOString(),
+        }),
+      });
+      const j = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setActionMsg({ kind: "err", text: j.error ?? "No se pudo actualizar la retención." });
+        return;
+      }
+      setActionMsg({
+        kind: "ok",
+        text: retain
+          ? "Guardado en el servidor: lote RETENIDO. Expedición bloqueada."
+          : "Guardado en el servidor: retención levantada.",
+      });
+      setShowRetentionForm(false);
+      setRetentionReason("");
+      if (result?.code) await searchCode(String(result.code));
+    } catch {
+      setActionMsg({ kind: "err", text: "Sin conexión: retención requiere validación en línea." });
+    } finally {
+      setRetentionBusy(false);
+    }
+  }
+
+  async function handleConfirmItemReceipt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!receiptTargetItem) return;
+    setActionMsg(null);
+    setReceiptBusy(true);
+    try {
+      const recQty = Number(receivedQtyInput);
+      const res = await fetch(`/api/deliveries/${receiptTargetItem.deliveryId}/receipt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          occurred_at: new Date().toISOString(),
+          idempotency_key: `rec-${receiptTargetItem.deliveryItemId}-${Date.now()}`,
+          items: [
+            {
+              delivery_item_id: receiptTargetItem.deliveryItemId,
+              received_quantity: recQty,
+              discrepancy_reason: discrepancyReasonInput.trim() || null,
+            },
+          ],
+        }),
+      });
+      const j = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setActionMsg({ kind: "err", text: j.error ?? "No se pudo registrar la recepción." });
+        return;
+      }
+      setActionMsg({
+        kind: "ok",
+        text:
+          recQty < receiptTargetItem.dispatchedQty
+            ? `Guardado en el servidor: recepción parcial (${recQty}/${receiptTargetItem.dispatchedQty}) con divergencia registrada.`
+            : "Guardado en el servidor: recepción completa confirmada.",
+      });
+      setReceiptTargetItem(null);
+      setReceivedQtyInput("");
+      setDiscrepancyReasonInput("");
+      if (result?.code) await searchCode(String(result.code));
+    } catch {
+      setActionMsg({ kind: "err", text: "Sin conexión: la recepción se confirma en línea." });
+    } finally {
+      setReceiptBusy(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -99,22 +205,24 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
         >
           {loading ? "Buscando..." : "Consultar ficha"}
         </button>
-        <div className="w-full flex flex-wrap gap-1.5 text-xs text-slate-600 pt-1">
-          <span>Ejemplos demo:</span>
-          {["M-DEMO-001", "L-DEMO-001", "E-DEMO-001", "M-DEMO-002"].map((ex) => (
-            <button
-              key={ex}
-              type="button"
-              onClick={() => {
-                setQuery(ex);
-                void searchCode(ex);
-              }}
-              className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-medium"
-            >
-              {ex}
-            </button>
-          ))}
-        </div>
+        {showDemoHints && (
+          <div className="w-full flex flex-wrap gap-1.5 text-xs text-slate-600 pt-1">
+            <span>Ejemplos demo:</span>
+            {["M-DEMO-001", "L-DEMO-001", "E-DEMO-001", "M-DEMO-002"].map((ex) => (
+              <button
+                key={ex}
+                type="button"
+                onClick={() => {
+                  setQuery(ex);
+                  void searchCode(ex);
+                }}
+                className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-medium"
+              >
+                {ex}
+              </button>
+            ))}
+          </div>
+        )}
       </form>
 
       {error && (
@@ -337,9 +445,118 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
             const lot = result.lot as AnyObj;
             const movements = (result.movements as AnyObj[]) ?? [];
             const deliveryItems = (result.delivery_items as AnyObj[]) ?? [];
+            const retentionEvents = (result.retention_events as AnyObj[]) ?? [];
             const events = (result.events as AnyObj[]) ?? [];
+            const isRetained = Boolean(lot.is_retained);
+
             return (
               <div className="space-y-4">
+                {actionMsg && (
+                  <div
+                    className={`p-3 rounded-xl text-sm border font-medium ${
+                      actionMsg.kind === "ok"
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                        : "bg-red-50 border-red-200 text-red-800"
+                    }`}
+                  >
+                    {actionMsg.text}
+                  </div>
+                )}
+
+                {/* Control 1: Retention Status & Action right on the Lot Ficha */}
+                <section
+                  className={`rounded-2xl border p-4 space-y-2.5 ${
+                    isRetained
+                      ? "bg-rose-50 border-rose-300 text-rose-950"
+                      : "bg-white border-slate-200"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm">
+                      {isRetained ? (
+                        <>
+                          <ShieldAlert className="w-5 h-5 text-rose-700 shrink-0" />
+                          <div>
+                            <span className="font-extrabold uppercase text-rose-900">
+                              Lote RETENIDO — Expedición bloqueada
+                            </span>
+                            <div className="text-xs text-rose-800">
+                              Motivo: <strong>{String(lot.retention_reason ?? "—")}</strong>
+                              {lot.retained_at ? ` · Desde: ${formatAsuncionDateTime(String(lot.retained_at))}` : ""}
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-xs sm:text-sm text-slate-700">
+                          Estado de retención: <strong className="text-emerald-800">Sin retención (habilitado para expedir saldo liberado)</strong>
+                        </div>
+                      )}
+                    </div>
+                    {canRetain && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRetentionForm((v) => !v);
+                          setRetentionReason("");
+                        }}
+                        className={`no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${
+                          isRetained
+                            ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+                            : "bg-rose-700 hover:bg-rose-800 text-white"
+                        }`}
+                      >
+                        {isRetained ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {isRetained ? "Levantar retención" : "Retener lote"}
+                      </button>
+                    )}
+                  </div>
+
+                  {showRetentionForm && canRetain && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleToggleRetention(String(lot.lot_id), !isRetained);
+                      }}
+                      className="pt-2 border-t border-slate-200 flex flex-wrap gap-2"
+                    >
+                      <input
+                        required
+                        minLength={3}
+                        value={retentionReason}
+                        onChange={(e) => setRetentionReason(e.target.value)}
+                        placeholder={
+                          isRetained
+                            ? "Motivo para levantar la retención (obligatorio)"
+                            : "Motivo para retener el lote y bloquear expedición (obligatorio)"
+                        }
+                        className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900"
+                      />
+                      <button
+                        type="submit"
+                        disabled={retentionBusy}
+                        className="px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {retentionBusy ? "Guardando..." : "Confirmar"}
+                      </button>
+                    </form>
+                  )}
+
+                  {retentionEvents.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/70 text-xs space-y-1">
+                      <div className="font-semibold text-slate-700">Historial inmutable de retenciones:</div>
+                      {retentionEvents.map((re) => {
+                        const actor = re.actor as AnyObj | null;
+                        return (
+                          <div key={String(re.id)} className="text-slate-600">
+                            <strong className="uppercase">{String(re.action)}</strong> · {String(re.reason)} ·{" "}
+                            {String(actor?.full_name ?? "—")} · {formatAsuncionDateTime(String(re.occurred_at))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                   <div>
                     <div className="text-xs text-slate-500">Origen (Planta Madre y Genética)</div>
@@ -360,7 +577,12 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
                       <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">Eval: {String(lot.en_evaluacion)}</span>
                       <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold">Lib: {String(lot.liberada_disponible)}</span>
                       <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 font-semibold">Desc: {String(lot.descartada)}</span>
-                      <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 font-semibold">Ent: {String(lot.entregada)}</span>
+                      <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 font-semibold">Expedido: {String(lot.entregada)}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-1.5 flex flex-wrap gap-2">
+                      <span>Recibido: <strong>{String(lot.recibido_total ?? 0)}</strong></span>
+                      <span>Pend. recepción: <strong>{String(lot.pendiente_recepcion_total ?? 0)}</strong></span>
+                      <span>Divergencia: <strong className={Number(lot.divergencia_total ?? 0) > 0 ? "text-rose-700" : ""}>{String(lot.divergencia_total ?? 0)}</strong></span>
                     </div>
                   </div>
                   <div>
@@ -389,28 +611,130 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
                   })}
                 </section>
 
-                <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
-                  <h3 className="font-bold text-slate-900">Entregas de este lote ({deliveryItems.length})</h3>
+                {/* Control 2: Dispatched vs Received (Partial Receipt & Discrepancy Reason) */}
+                <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                  <h3 className="font-bold text-slate-900">
+                    Entregas de este lote — Expedido vs. Recibido ({deliveryItems.length})
+                  </h3>
                   {deliveryItems.length === 0 ? (
                     <p className="text-sm text-slate-500">Este lote aún no tiene entregas.</p>
                   ) : (
                     deliveryItems.map((di) => {
                       const del = di.deliveries as AnyObj | null;
                       const prod = del?.producers as AnyObj | null;
+                      const dispatchedQty = Number(di.quantity ?? 0);
+                      const hasReceipt = di.received_quantity !== null && di.received_quantity !== undefined;
+                      const receivedQty = hasReceipt ? Number(di.received_quantity) : null;
+                      const discrepancyQty = hasReceipt ? Number(di.discrepancy_quantity ?? 0) : null;
+                      const isEditingThis = receiptTargetItem?.deliveryItemId === String(di.id);
+
                       return (
-                        <div key={String(di.id)} className="p-3 rounded-xl bg-sky-50 border border-sky-100 flex flex-wrap justify-between gap-2 text-sm">
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => void searchCode(String(del?.code ?? ""))}
-                              className="font-bold text-sky-900 hover:underline"
-                            >
-                              {String(del?.code ?? "")} →
-                            </button>{" "}
-                            · <strong>{String(di.quantity)} plantines</strong> · Productor: {String(prod?.name ?? "")}
-                            <div className="text-xs text-slate-600">Comprobante: {String(del?.receipt_reference ?? "")}</div>
+                        <div key={String(di.id)} className="p-3 rounded-xl bg-sky-50 border border-sky-200 space-y-2 text-sm">
+                          <div className="flex flex-wrap justify-between gap-2">
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => void searchCode(String(del?.code ?? ""))}
+                                className="font-bold text-sky-900 hover:underline"
+                              >
+                                {String(del?.code ?? "")} →
+                              </button>{" "}
+                              · Expedido: <strong>{dispatchedQty}</strong> · Productor: {String(prod?.name ?? "")}
+                              <div className="text-xs text-slate-600">Comprobante: {String(del?.receipt_reference ?? "")}</div>
+                            </div>
+                            <div className="text-right text-xs">
+                              <div className="text-slate-600">{formatAsuncionDateTime(String(del?.occurred_at ?? ""))}</div>
+                              {hasReceipt ? (
+                                <span
+                                  className={`inline-block mt-1 px-2 py-0.5 rounded-full font-bold ${
+                                    discrepancyQty && discrepancyQty > 0
+                                      ? "bg-amber-200 text-amber-950"
+                                      : "bg-emerald-100 text-emerald-900"
+                                  }`}
+                                >
+                                  Recibido: {receivedQty} / {dispatchedQty}
+                                  {discrepancyQty && discrepancyQty > 0 ? ` (Divergencia: ${discrepancyQty})` : " (Completa)"}
+                                </span>
+                              ) : (
+                                <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 font-bold">
+                                  Pendiente de recepción
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-xs text-slate-600">{formatAsuncionDateTime(String(del?.occurred_at ?? ""))}</div>
+
+                          {hasReceipt && Boolean(di.discrepancy_reason) && (
+                            <div className="text-xs p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-950">
+                              <strong>Motivo de divergencia:</strong> {String(di.discrepancy_reason)}
+                            </div>
+                          )}
+
+                          {!hasReceipt && canConfirmReceipt && del && (
+                            <div className="no-print">
+                              {!isEditingThis ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReceiptTargetItem({
+                                      deliveryId: String(del.id),
+                                      deliveryItemId: String(di.id),
+                                      dispatchedQty,
+                                    });
+                                    setReceivedQtyInput(String(dispatchedQty));
+                                    setDiscrepancyReasonInput("");
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#146c43] hover:bg-[#0e5132] text-white text-xs font-semibold"
+                                >
+                                  Confirmar recepción (total o parcial)
+                                </button>
+                              ) : (
+                                <form onSubmit={handleConfirmItemReceipt} className="p-3 rounded-xl bg-white border border-emerald-200 space-y-2">
+                                  <div className="text-xs font-bold text-slate-800">
+                                    Confirmar recepción de {String(del.code)} (Expedido: {dispatchedQty})
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={dispatchedQty}
+                                      required
+                                      value={receivedQtyInput}
+                                      onChange={(e) => setReceivedQtyInput(e.target.value)}
+                                      placeholder="Cantidad efectivamente recibida"
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm"
+                                    />
+                                    <input
+                                      required={Number(receivedQtyInput) < dispatchedQty}
+                                      value={discrepancyReasonInput}
+                                      onChange={(e) => setDiscrepancyReasonInput(e.target.value)}
+                                      placeholder={
+                                        Number(receivedQtyInput) < dispatchedQty
+                                          ? "Motivo de divergencia (obligatorio)"
+                                          : "Observación (opcional)"
+                                      }
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm"
+                                    />
+                                  </div>
+                                  <div className="flex gap-2">
+                                    <button
+                                      type="submit"
+                                      disabled={receiptBusy}
+                                      className="px-3 py-1.5 rounded-lg bg-[#146c43] text-white text-xs font-semibold disabled:opacity-50"
+                                    >
+                                      {receiptBusy ? "Guardando..." : "Guardar recepción"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setReceiptTargetItem(null)}
+                                      className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                </form>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })

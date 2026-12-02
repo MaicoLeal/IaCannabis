@@ -35,6 +35,17 @@ export function DeliveriesClient({ userRole }: { userRole: UserRole }) {
     typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `del-${Date.now()}`
   );
 
+  // Reception confirmation state
+  const [receiptTarget, setReceiptTarget] = useState<{
+    deliveryId: string;
+    deliveryItemId: string;
+    dispatchedQty: number;
+    lotCode: string;
+  } | null>(null);
+  const [receivedQty, setReceivedQty] = useState("");
+  const [discrepancyReason, setDiscrepancyReason] = useState("");
+  const [receiptBusy, setReceiptBusy] = useState(false);
+
   const load = useCallback(async () => {
     const [dRes, cRes, lRes] = await Promise.all([
       fetch("/api/deliveries", { cache: "no-store" }),
@@ -122,7 +133,53 @@ export function DeliveriesClient({ userRole }: { userRole: UserRole }) {
     }
   }
 
+  async function handleConfirmReceipt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!receiptTarget) return;
+    setReceiptBusy(true);
+    setBanner(null);
+    try {
+      const qty = Number(receivedQty);
+      const res = await fetch(`/api/deliveries/${receiptTarget.deliveryId}/receipt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          occurred_at: new Date().toISOString(),
+          idempotency_key: `rec-del-${receiptTarget.deliveryItemId}-${Date.now()}`,
+          items: [
+            {
+              delivery_item_id: receiptTarget.deliveryItemId,
+              received_quantity: qty,
+              discrepancy_reason: discrepancyReason.trim() || null,
+            },
+          ],
+        }),
+      });
+      const j = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setBanner({ kind: "err", text: j.error ?? "No se pudo confirmar la recepción." });
+        return;
+      }
+      setBanner({
+        kind: "server",
+        text:
+          qty < receiptTarget.dispatchedQty
+            ? `Guardado en el servidor: recepción parcial confirmada (${qty}/${receiptTarget.dispatchedQty}) con motivo de divergencia.`
+            : `Guardado en el servidor: recepción completa confirmada (${qty}/${receiptTarget.dispatchedQty}).`,
+      });
+      setReceiptTarget(null);
+      setReceivedQty("");
+      setDiscrepancyReason("");
+      await load();
+    } catch {
+      setBanner({ kind: "err", text: "Sin conexión: la recepción requiere validación en línea." });
+    } finally {
+      setReceiptBusy(false);
+    }
+  }
+
   const canDeliver = canPerform(userRole, PERMISSIONS.confirmDelivery);
+  const canConfirmReceipt = canPerform(userRole, PERMISSIONS.recordEvent);
 
   return (
     <div className="space-y-6">
@@ -227,12 +284,16 @@ export function DeliveriesClient({ userRole }: { userRole: UserRole }) {
                   className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
                 >
                   <option value="">Seleccionar lote liberado...</option>
-                  {availableLots.map((l) => (
-                    <option key={String(l.lot_id)} value={String(l.lot_id)}>
-                      {String(l.lot_code)} — Madre {String(l.mother_plant_code)} ({String(l.genetic_code)}) · Disp.:{" "}
-                      {String(l.liberada_disponible)}
-                    </option>
-                  ))}
+                  {availableLots.map((l) => {
+                    const retained = Boolean(l.is_retained);
+                    return (
+                      <option key={String(l.lot_id)} value={String(l.lot_id)} disabled={retained}>
+                        {String(l.lot_code)} — Madre {String(l.mother_plant_code)} ({String(l.genetic_code)}) · Disp.:{" "}
+                        {String(l.liberada_disponible)}
+                        {retained ? " [RETENIDO — NO EXPEDIBLE]" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
                 <input
                   type="number"
@@ -296,30 +357,145 @@ export function DeliveriesClient({ userRole }: { userRole: UserRole }) {
                     {String(resp?.full_name ?? "—")}
                   </div>
                 </div>
-                <div className="text-right text-xs text-slate-600">
+                <div className="text-right text-xs text-slate-600 space-y-1">
                   <div className="font-semibold">{formatAsuncionDateTime(String(d.occurred_at))}</div>
-                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold">
-                    {String(d.status)}
-                  </span>
+                  <div className="flex flex-wrap justify-end gap-1">
+                    <span className="inline-block px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold">
+                      {String(d.status)}
+                    </span>
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-full font-bold ${
+                        d.receipt_status === "recibida_completa"
+                          ? "bg-emerald-100 text-emerald-900"
+                          : d.receipt_status === "recibida_parcial"
+                            ? "bg-amber-200 text-amber-950"
+                            : "bg-slate-200 text-slate-800"
+                      }`}
+                    >
+                      {d.receipt_status === "recibida_completa"
+                        ? "Recibida completa"
+                        : d.receipt_status === "recibida_parcial"
+                          ? "Recibida parcial (divergencia)"
+                          : "Pendiente de recepción"}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="pt-1 space-y-1">
+              <div className="pt-1 space-y-1.5">
                 {items.map((it) => {
                   const lot = it.seedling_lots as AnyObj | null;
                   const mp = lot?.mother_plants as AnyObj | null;
                   const gen = mp?.genetics as AnyObj | null;
+                  const dispatchedQty = Number(it.quantity ?? 0);
+                  const hasReceipt = it.received_quantity !== null && it.received_quantity !== undefined;
+                  const recQty = hasReceipt ? Number(it.received_quantity) : null;
+                  const discQty = hasReceipt ? Number(it.discrepancy_quantity ?? 0) : null;
+                  const isEditing = receiptTarget?.deliveryItemId === String(it.id);
+
                   return (
                     <div
                       key={String(it.id)}
-                      className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 flex flex-wrap justify-between gap-2"
+                      className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 space-y-1.5"
                     >
-                      <span>
-                        Lote <strong>{String(lot?.code ?? "")}</strong> ← Madre{" "}
-                        <strong>{String(mp?.code ?? "")}</strong> ← Genética{" "}
-                        <strong>{String(gen?.code ?? "")}</strong> ({String(gen?.name ?? "")})
-                      </span>
-                      <span className="font-bold text-sky-900">{String(it.quantity)} plantines</span>
+                      <div className="flex flex-wrap justify-between gap-2 items-center">
+                        <span>
+                          Lote{" "}
+                          <Link
+                            href={`/q/${encodeURIComponent(String(lot?.code ?? ""))}`}
+                            className="font-bold text-emerald-800 hover:underline"
+                          >
+                            {String(lot?.code ?? "")}
+                          </Link>{" "}
+                          ← Madre <strong>{String(mp?.code ?? "")}</strong> ← Genética{" "}
+                          <strong>{String(gen?.code ?? "")}</strong> ({String(gen?.name ?? "")})
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sky-900">Expedido: {dispatchedQty}</span>
+                          {hasReceipt ? (
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold ${
+                                discQty && discQty > 0
+                                  ? "bg-amber-100 text-amber-950"
+                                  : "bg-emerald-100 text-emerald-900"
+                              }`}
+                            >
+                              Recibido: {recQty}
+                              {discQty && discQty > 0 ? ` (Div.: ${discQty})` : ""}
+                            </span>
+                          ) : (
+                            canConfirmReceipt && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReceiptTarget({
+                                    deliveryId: String(d.id),
+                                    deliveryItemId: String(it.id),
+                                    dispatchedQty,
+                                    lotCode: String(lot?.code ?? ""),
+                                  });
+                                  setReceivedQty(String(dispatchedQty));
+                                  setDiscrepancyReason("");
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[#146c43] text-white font-semibold hover:bg-[#0e5132]"
+                              >
+                                Confirmar recepción
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      {hasReceipt && Boolean(it.discrepancy_reason) && (
+                        <div className="text-amber-950 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                          <strong>Motivo de divergencia:</strong> {String(it.discrepancy_reason)}
+                        </div>
+                      )}
+
+                      {isEditing && (
+                        <form onSubmit={handleConfirmReceipt} className="p-2.5 rounded-lg bg-white border border-emerald-200 space-y-2">
+                          <div className="font-bold text-slate-800">
+                            Recepción lote {receiptTarget.lotCode} (Expedido: {dispatchedQty})
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              max={dispatchedQty}
+                              required
+                              value={receivedQty}
+                              onChange={(e) => setReceivedQty(e.target.value)}
+                              placeholder="Cantidad recibida"
+                              className="w-36 px-2.5 py-1.5 rounded-lg border border-slate-300"
+                            />
+                            <input
+                              required={Number(receivedQty) < dispatchedQty}
+                              value={discrepancyReason}
+                              onChange={(e) => setDiscrepancyReason(e.target.value)}
+                              placeholder={
+                                Number(receivedQty) < dispatchedQty
+                                  ? "Motivo de divergencia (obligatorio)"
+                                  : "Observación (opcional)"
+                              }
+                              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-slate-300"
+                            />
+                            <button
+                              type="submit"
+                              disabled={receiptBusy}
+                              className="px-3 py-1.5 rounded-lg bg-[#146c43] text-white font-semibold"
+                            >
+                              {receiptBusy ? "Guardando..." : "Confirmar"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReceiptTarget(null)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </form>
+                      )}
                     </div>
                   );
                 })}

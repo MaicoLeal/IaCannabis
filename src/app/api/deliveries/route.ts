@@ -33,6 +33,10 @@ export async function GET(request: Request) {
       delivery_items(
         id,
         quantity,
+        received_quantity,
+        discrepancy_quantity,
+        discrepancy_reason,
+        received_at,
         lot_id,
         seedling_lots(
           id,
