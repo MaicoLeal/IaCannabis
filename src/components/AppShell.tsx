@@ -72,8 +72,13 @@ function ShellInner({
           <div className="flex items-center gap-2.5">
             <Sprout className="w-6 h-6 text-emerald-300 shrink-0" />
             <div className="leading-tight">
-              <div className="font-bold text-sm sm:text-base tracking-tight">
-                {profile.organization_name ?? "Cooperativa Agronorte"}
+              <div className="font-bold text-sm sm:text-base tracking-tight flex items-center gap-2">
+                <span>IAcannabis</span>
+                {profile.organization_name && (
+                  <span className="text-xs font-normal text-emerald-200 hidden sm:inline">
+                    · {profile.organization_name}
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-emerald-200 flex items-center gap-2">
                 <span>{profile.full_name}</span>
@@ -187,7 +192,7 @@ function ShellInner({
       </main>
 
       <footer className="no-print border-t border-emerald-900/10 bg-white/70 py-3 px-4 text-center text-xs text-slate-600">
-        Cooperativa Agronorte (Paraguay) · MVP Trazabilidad de Vivero · Horarios almacenados en UTC y mostrados en{" "}
+        <strong>IAcannabis</strong> · {profile.organization_name ?? "Cooperativa Agronorte"} (Paraguay) · Horarios almacenados en UTC y mostrados en{" "}
         <strong>America/Asuncion</strong>
       </footer>
     </div>

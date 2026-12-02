@@ -1,4 +1,4 @@
-# Cooperativa Agronorte — MVP de Trazabilidad de Vivero (Paraguay)
+# IAcannabis — MVP de Trazabilidad de Vivero (Cooperativa Agronorte, Paraguay)
 
 Sistema web responsivo (Next.js + TypeScript + Supabase Postgres/Auth/RLS) para responder con evidencia auditable:
 

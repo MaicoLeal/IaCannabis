@@ -46,7 +46,7 @@ function LoginForm() {
             <Sprout className="w-7 h-7" />
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-            Cooperativa Agronorte
+            IAcannabis
           </h1>
           <p className="text-sm text-slate-600">
             Trazabilidad de Vivero · Acceso autenticado (Paraguay)

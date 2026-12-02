@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Cooperativa Agronorte — Trazabilidad de Vivero",
+  title: "IAcannabis — Trazabilidad de Vivero",
   description:
-    "Sistema MVP de trazabilidad de genética, plantas madre, lotes de plantines, calidad y entregas (Paraguay).",
+    "IAcannabis: sistema MVP de trazabilidad de genética, plantas madre, lotes de plantines, calidad y entregas (Paraguay).",
 };
 
 export const viewport: Viewport = {
