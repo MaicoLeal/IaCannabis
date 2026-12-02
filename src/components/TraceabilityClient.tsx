@@ -139,6 +139,36 @@ export function TraceabilityClient({ initialCode = "" }: { initialCode?: string 
                 {String(result.code)} <span className="text-sm font-normal text-slate-500">(QR: {String(result.qr_code)})</span>
               </h2>
               <div className="flex flex-wrap gap-2 pt-1">
+                {entityType === "mother_plant" && (() => {
+                  const mp = result.mother_plant as AnyObj;
+                  return (
+                    <>
+                      <Link
+                        href={`/actividades?target_type=mother_plant&target_id=${encodeURIComponent(String(mp.id))}`}
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#146c43] text-white text-xs font-semibold hover:bg-[#0e5132]"
+                      >
+                        Registrar actividad / medición
+                      </Link>
+                      <Link
+                        href={`/lotes?mother_id=${encodeURIComponent(String(mp.id))}&sector_id=${encodeURIComponent(String(mp.sector_id ?? ""))}`}
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold hover:bg-emerald-100"
+                      >
+                        Crear lote desde esta madre
+                      </Link>
+                    </>
+                  );
+                })()}
+                {entityType === "lot" && (() => {
+                  const lot = result.lot as AnyObj;
+                  return (
+                    <Link
+                      href={`/actividades?target_type=lot&target_id=${encodeURIComponent(String(lot.lot_id))}`}
+                      className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#146c43] text-white text-xs font-semibold hover:bg-[#0e5132]"
+                    >
+                      Registrar actividad en este lote
+                    </Link>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => window.print()}

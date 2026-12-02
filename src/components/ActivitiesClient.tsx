@@ -24,8 +24,16 @@ export function ActivitiesClient({ userRole }: { userRole: UserRole }) {
   // Event / measurement form
   const [category, setCategory] = useState<"manejo" | "nutricion" | "inspeccion" | "medicion">("manejo");
   const [eventType, setEventType] = useState("");
-  const [targetType, setTargetType] = useState<"greenhouse" | "sector" | "mother_plant" | "lot">("mother_plant");
-  const [targetId, setTargetId] = useState("");
+  const [targetType, setTargetType] = useState<"greenhouse" | "sector" | "mother_plant" | "lot">(() => {
+    if (typeof window === "undefined") return "mother_plant";
+    const p = new URLSearchParams(window.location.search).get("target_type");
+    if (p === "greenhouse" || p === "sector" || p === "mother_plant" || p === "lot") return p;
+    return "mother_plant";
+  });
+  const [targetId, setTargetId] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("target_id") ?? "";
+  });
   const [occurredAt, setOccurredAt] = useState(() => utcToAsuncionInputValue());
   const [measurementValue, setMeasurementValue] = useState("");
   const [measurementUnit, setMeasurementUnit] = useState("");

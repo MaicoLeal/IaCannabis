@@ -144,7 +144,7 @@ function ShellInner({
 
         {/* Navigation Strip */}
         <nav className="bg-[#146c43] border-t border-emerald-700/50 overflow-x-auto">
-          <div className="max-w-7xl mx-auto px-2 sm:px-6 flex items-center gap-1 py-1.5">
+          <div className="max-w-7xl mx-auto px-2 sm:px-6 flex flex-nowrap md:flex-wrap items-center gap-1 py-1.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active =
@@ -155,13 +155,13 @@ function ShellInner({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition shrink-0 ${
                     active
                       ? "bg-white text-[#0e5132] shadow-sm"
                       : "text-emerald-50 hover:bg-emerald-700/60"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {item.label}
                 </Link>
               );

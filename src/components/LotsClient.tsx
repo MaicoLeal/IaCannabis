@@ -23,8 +23,14 @@ export function LotsClient({ userRole }: { userRole: UserRole }) {
 
   // Create lot form (1 mother per lot; genetics comes strictly from mother!)
   const [code, setCode] = useState("");
-  const [motherId, setMotherId] = useState("");
-  const [sectorId, setSectorId] = useState("");
+  const [motherId, setMotherId] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("mother_id") ?? "";
+  });
+  const [sectorId, setSectorId] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("sector_id") ?? "";
+  });
   const [initialQty, setInitialQty] = useState("");
   const [occurredAt, setOccurredAt] = useState(() => utcToAsuncionInputValue());
   const [notes, setNotes] = useState("");
