@@ -3,7 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import dotenv from "dotenv";
 import { createClient } from "@supabase/supabase-js";
 
-dotenv.config({ path: ".env.local" });
+// HTTP E2E runs strictly against the separate meeting/test DB (.env.reunion.local)
+const loadedEnv = dotenv.config({ path: ".env.reunion.local", override: true });
 dotenv.config();
 
 const PORT = 3006;
@@ -12,7 +13,7 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const SENSOR_TOKEN = process.env.SENSOR_INGEST_SHARED_TOKEN!;
 
-async function waitForServer(url: string, timeoutMs = 20000): Promise<void> {
+async function waitForServer(url: string, timeoutMs = 25000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -35,9 +36,11 @@ async function getBearerToken(email: string, password: string): Promise<string> 
   return data.session.access_token;
 }
 
-describe("HTTP E2E: Next.js Middleware, QR Auth Gate, Bidirectional Trace, CSV, Cameras & Sensor Ingest", () => {
+describe("HTTP E2E: Middleware, QR Auth, RBAC 403, Retention, Partial Receipt, CSV, Cameras & Sensor Ingest", () => {
   let serverProc: ChildProcess | null = null;
   let adminToken = "";
+  let operadorToken = "";
+  let calidadToken = "";
   let orgBToken = "";
 
   beforeAll(async () => {
@@ -49,10 +52,18 @@ describe("HTTP E2E: Next.js Middleware, QR Auth Gate, Bidirectional Trace, CSV, 
         cwd: process.cwd(),
         stdio: "ignore",
         shell: isWin,
+        env: {
+          ...process.env,
+          ...(loadedEnv.parsed ?? {}),
+          SUPABASE_URL: SUPABASE_URL,
+          SUPABASE_ANON_KEY: ANON_KEY,
+        },
       }
     );
     await waitForServer(BASE_URL);
     adminToken = await getBearerToken("admin@agronorte-demo.local", "DemoAgronorte2026!");
+    operadorToken = await getBearerToken("operador@agronorte-demo.local", "DemoAgronorte2026!");
+    calidadToken = await getBearerToken("calidad@agronorte-demo.local", "DemoAgronorte2026!");
     orgBToken = await getBearerToken("admin@sur-demo.local", "DemoSur2026!");
   });
 
@@ -66,10 +77,16 @@ describe("HTTP E2E: Next.js Middleware, QR Auth Gate, Bidirectional Trace, CSV, 
     }
   });
 
-  it("blocks unauthenticated QR scan (/q/M-DEMO-001) and redirects to /login", async () => {
+  it("blocks unauthenticated QR scan (/q/M-DEMO-001) and login page exposes NO passwords", async () => {
     const res = await fetch(`${BASE_URL}/q/M-DEMO-001`, { redirect: "manual" });
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toContain("/login?next=%2Fq%2FM-DEMO-001");
+
+    const loginRes = await fetch(`${BASE_URL}/login`);
+    expect(loginRes.status).toBe(200);
+    const loginHtml = await loginRes.text();
+    expect(loginHtml).not.toContain("DemoAgronorte2026!");
+    expect(loginHtml).not.toContain("DemoSur2026!");
 
     const apiRes = await fetch(`${BASE_URL}/api/trace?code=M-DEMO-001`);
     expect(apiRes.status).toBe(401);
@@ -89,11 +106,145 @@ describe("HTTP E2E: Next.js Middleware, QR Auth Gate, Bidirectional Trace, CSV, 
     expect(delJson.items[0].seedling_lots.mother_plants.code).toBe("M-DEMO-001");
     expect(delJson.items[0].seedling_lots.mother_plants.genetics.code).toBe("GEN-DEMO-01");
 
-    // Org B cannot look up Org A's delivery or mother plant via /api/trace
     const crossRes = await fetch(`${BASE_URL}/api/trace?code=E-DEMO-001`, {
       headers: { Authorization: `Bearer ${orgBToken}` },
     });
     expect(crossRes.status).toBe(404);
+  });
+
+  it("enforces HTTP 403 for Operador release, HTTP 409 for retained lot dispatch, and HTTP 400/201 for partial receipt", async () => {
+    const runTag = Date.now().toString().slice(-5);
+
+    // Fetch L-DEMO-001 id and PROD-DEMO-01 id
+    const lotsRes = await fetch(`${BASE_URL}/api/lots`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const lotsJson = (await lotsRes.json()) as {
+      lots: Array<{ lot_id: string; lot_code: string }>;
+    };
+    const lot1 = lotsJson.lots.find((l) => l.lot_code === "L-DEMO-001")!;
+
+    const catRes = await fetch(`${BASE_URL}/api/catalogs`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const catJson = (await catRes.json()) as {
+      producers: Array<{ id: string; code: string }>;
+    };
+    const prod1 = catJson.producers.find((p) => p.code === "PROD-DEMO-01")!;
+
+    // 1. Operador attempting HTTP POST release gets 403 Forbidden
+    const unauthRelease = await fetch(`${BASE_URL}/api/lots/${lot1.lot_id}/movements`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${operadorToken}`,
+      },
+      body: JSON.stringify({
+        movement_type: "liberacion",
+        quantity: 1,
+        idempotency_key: `http-unauth-${runTag}`,
+      }),
+    });
+    expect(unauthRelease.status).toBe(403);
+
+    // 2. Calidad retains L-DEMO-001 -> dispatch returns 409 Conflict
+    const retRes = await fetch(`${BASE_URL}/api/lots/${lot1.lot_id}/retention`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${calidadToken}`,
+      },
+      body: JSON.stringify({
+        retain: true,
+        reason: "Retención HTTP E2E",
+      }),
+    });
+    expect(retRes.status).toBe(201);
+
+    const blockedDisp = await fetch(`${BASE_URL}/api/deliveries`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${operadorToken}`,
+      },
+      body: JSON.stringify({
+        code: `E-HRET-${runTag}`,
+        producer_id: prod1.id,
+        receipt_reference: `REM-HRET-${runTag}`,
+        idempotency_key: `hret-blk-${runTag}`,
+        items: [{ lot_id: lot1.lot_id, quantity: 4 }],
+      }),
+    });
+    expect(blockedDisp.status).toBe(409);
+
+    // 3. Calidad lifts retention -> dispatch succeeds (201)
+    const liftRes = await fetch(`${BASE_URL}/api/lots/${lot1.lot_id}/retention`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${calidadToken}`,
+      },
+      body: JSON.stringify({
+        retain: false,
+        reason: "Liberación de retención HTTP E2E",
+      }),
+    });
+    expect(liftRes.status).toBe(201);
+
+    const okDisp = await fetch(`${BASE_URL}/api/deliveries`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${operadorToken}`,
+      },
+      body: JSON.stringify({
+        code: `E-HREC-${runTag}`,
+        producer_id: prod1.id,
+        receipt_reference: `REM-HREC-${runTag}`,
+        idempotency_key: `hrec-ok-${runTag}`,
+        items: [{ lot_id: lot1.lot_id, quantity: 4 }],
+      }),
+    });
+    expect(okDisp.status).toBe(201);
+    const okDispJson = (await okDisp.json()) as {
+      data: { id: string; items: Array<{ delivery_item_id: string }> };
+    };
+    const delId = okDispJson.data.id;
+    const itemId = okDispJson.data.items[0].delivery_item_id;
+
+    // 4. Partial receipt without reason returns 400; with reason returns 201
+    const badRec = await fetch(`${BASE_URL}/api/deliveries/${delId}/receipt`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${operadorToken}`,
+      },
+      body: JSON.stringify({
+        items: [{ delivery_item_id: itemId, received_quantity: 2, discrepancy_reason: "" }],
+      }),
+    });
+    expect(badRec.status).toBe(400);
+
+    const goodRec = await fetch(`${BASE_URL}/api/deliveries/${delId}/receipt`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${operadorToken}`,
+      },
+      body: JSON.stringify({
+        idempotency_key: `hrec-confirm-${runTag}`,
+        items: [
+          {
+            delivery_item_id: itemId,
+            received_quantity: 2,
+            discrepancy_reason: "Faltante de 2 plantines en recepción HTTP E2E",
+          },
+        ],
+      }),
+    });
+    expect(goodRec.status).toBe(201);
+    const goodRecJson = (await goodRec.json()) as { data: { receipt_status: string } };
+    expect(goodRecJson.data.receipt_status).toBe("recibida_parcial");
   });
 
   it("exports filtered CSV extract and generates authenticated SVG QR label", async () => {
@@ -152,7 +303,6 @@ describe("HTTP E2E: Next.js Middleware, QR Auth Gate, Bidirectional Trace, CSV, 
     const secondJson = (await second.json()) as { deduplicated: boolean };
     expect(secondJson.deduplicated).toBe(true);
 
-    // Cameras catalog must not contain IP or RTSP fields
     const camRes = await fetch(`${BASE_URL}/api/cameras`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });

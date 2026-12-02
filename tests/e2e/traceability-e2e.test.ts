@@ -3,7 +3,9 @@ import dotenv from "dotenv";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Client as PgClient } from "pg";
 
-dotenv.config({ path: ".env.local" });
+// E2E tests run strictly against the isolated meeting/test DB (.env.reunion.local)
+// so the operational database (.env.local) remains free of fictional/test data.
+dotenv.config({ path: ".env.reunion.local", override: true });
 dotenv.config();
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -514,5 +516,139 @@ describe("E2E: Full Traceability, Security (RBAC/RLS), Concurrency, Idempotency 
       p_idempotency_key: `rev-small-2-${runId}`,
     });
     expect(doubleRevErr?.message).toContain("ALREADY_REVERSED");
+  });
+
+  it("10. Lot retention control: retained lot cannot be dispatched even with liberada_disponible > 0", async () => {
+    // Operador cannot retain a lot
+    const { error: opRetErr } = await operadorA.rpc("rpc_set_lot_retention", {
+      p_lot_id: lotAId,
+      p_retain: true,
+      p_reason: "Intento no autorizado",
+    });
+    expect(opRetErr?.message).toContain("FORBIDDEN_ROLE");
+
+    // Reason is mandatory
+    const { error: noReasonErr } = await calidadA.rpc("rpc_set_lot_retention", {
+      p_lot_id: lotAId,
+      p_retain: true,
+      p_reason: "   ",
+    });
+    expect(noReasonErr?.message).toContain("REASON_REQUIRED");
+
+    // Calidad retains Lot A (which still has 15 liberada_disponible)
+    const { data: retData, error: retErr } = await calidadA.rpc("rpc_set_lot_retention", {
+      p_lot_id: lotAId,
+      p_retain: true,
+      p_reason: "Sospecha fitosanitaria preventiva E2E",
+    });
+    expect(retErr).toBeNull();
+    expect(retData.is_retained).toBe(true);
+
+    // Immutable retention audit event cannot be deleted
+    await expect(
+      pg.query("DELETE FROM public.lot_retention_events WHERE id = $1", [retData.event_id])
+    ).rejects.toThrow(/IMMUTABLE_RECORD/);
+
+    // Dispatching from retained Lot A MUST be blocked even though 15 are released!
+    const { error: blockedDelErr } = await operadorA.rpc("rpc_create_delivery", {
+      p_code: `E-RET-BLK-${runId}`,
+      p_producer_id: producer1Id,
+      p_receipt_reference: `COMP-RET-BLK-${runId}`,
+      p_items: [{ lot_id: lotAId, quantity: 5 }],
+      p_idempotency_key: `del-ret-blk-${runId}`,
+    });
+    expect(blockedDelErr?.message).toContain("LOT_RETAINED");
+
+    // Calidad lifts retention with explicit reason
+    const { data: liftData, error: liftErr } = await calidadA.rpc("rpc_set_lot_retention", {
+      p_lot_id: lotAId,
+      p_retain: false,
+      p_reason: "Inspección de laboratorio negativa E2E",
+    });
+    expect(liftErr).toBeNull();
+    expect(liftData.is_retained).toBe(false);
+  });
+
+  it("11. Dispatched vs Received: supports partial receipt with mandatory discrepancy reason", async () => {
+    // Dispatch 5 from Lot A (now unretained)
+    const { data: dispDel, error: dispErr } = await operadorA.rpc("rpc_create_delivery", {
+      p_code: `E-REC-${runId}`,
+      p_producer_id: producer1Id,
+      p_receipt_reference: `COMP-REC-${runId}`,
+      p_items: [{ lot_id: lotAId, quantity: 5 }],
+      p_idempotency_key: `del-rec-${runId}`,
+    });
+    expect(dispErr).toBeNull();
+    expect(dispDel.receipt_status).toBe("pendiente_recepcion");
+    const deliveryItemId = dispDel.items[0].delivery_item_id as string;
+
+    // Consulta cannot confirm reception
+    const { error: consRecErr } = await consultaA.rpc("rpc_confirm_delivery_receipt", {
+      p_delivery_id: dispDel.id,
+      p_items: [{ delivery_item_id: deliveryItemId, received_quantity: 5 }],
+    });
+    expect(consRecErr?.message).toContain("FORBIDDEN_ROLE");
+
+    // Receiving more than dispatched is rejected
+    const { error: overRecErr } = await operadorA.rpc("rpc_confirm_delivery_receipt", {
+      p_delivery_id: dispDel.id,
+      p_items: [{ delivery_item_id: deliveryItemId, received_quantity: 6 }],
+    });
+    expect(overRecErr?.message).toContain("RECEIVED_EXCEEDS_DISPATCHED");
+
+    // Partial receipt WITHOUT discrepancy reason is rejected
+    const { error: noReasonRecErr } = await operadorA.rpc("rpc_confirm_delivery_receipt", {
+      p_delivery_id: dispDel.id,
+      p_items: [{ delivery_item_id: deliveryItemId, received_quantity: 3, discrepancy_reason: "" }],
+    });
+    expect(noReasonRecErr?.message).toContain("DISCREPANCY_REASON_REQUIRED");
+
+    // Partial receipt WITH explicit discrepancy reason succeeds (3 received of 5 dispatched -> 2 discrepancy)
+    const { data: recOk, error: recOkErr } = await operadorA.rpc("rpc_confirm_delivery_receipt", {
+      p_delivery_id: dispDel.id,
+      p_items: [
+        {
+          delivery_item_id: deliveryItemId,
+          received_quantity: 3,
+          discrepancy_reason: "2 plantines dañados en traslado E2E",
+        },
+      ],
+      p_idempotency_key: `rec-ok-${runId}`,
+    });
+    expect(recOkErr).toBeNull();
+    expect(recOk.receipt_status).toBe("recibida_parcial");
+    expect(recOk.items[0].dispatched_quantity).toBe(5);
+    expect(recOk.items[0].received_quantity).toBe(3);
+    expect(recOk.items[0].discrepancy_quantity).toBe(2);
+
+    // Second reception on the same item is blocked
+    const { error: dupRecErr } = await operadorA.rpc("rpc_confirm_delivery_receipt", {
+      p_delivery_id: dispDel.id,
+      p_items: [{ delivery_item_id: deliveryItemId, received_quantity: 5 }],
+      p_idempotency_key: `rec-dup-${runId}`,
+    });
+    expect(dupRecErr?.message).toContain("ALREADY_RECEIVED");
+
+    // Lot view reflects distinct dispatched (entregada=60) vs received (3) vs discrepancy (2)
+    const { data: lotView } = await consultaA
+      .from("lot_balances_v")
+      .select("entregada, recibido_total, pendiente_recepcion_total, divergencia_total, is_reconciled")
+      .eq("lot_id", lotAId)
+      .single();
+    expect(lotView!.entregada).toBe(60);
+    expect(lotView!.recibido_total).toBe(3);
+    expect(lotView!.divergencia_total).toBe(2);
+    expect(lotView!.pendiente_recepcion_total).toBe(55);
+    expect(lotView!.is_reconciled).toBe(true);
+
+    // Receipt audit table is immutable
+    const { data: recEvs } = await consultaA
+      .from("delivery_receipt_events")
+      .select("id")
+      .eq("delivery_item_id", deliveryItemId);
+    expect(recEvs).toHaveLength(1);
+    await expect(
+      pg.query("DELETE FROM public.delivery_receipt_events WHERE id = $1", [recEvs![0].id])
+    ).rejects.toThrow(/IMMUTABLE_RECORD/);
   });
 });
