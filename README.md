@@ -16,58 +16,64 @@ Interfaz en **español del Paraguai**, pensada para celular y conexión inestabl
 
 ---
 
-## 2. Instalación y ejecución local
+## 2. Base Operacional Limpia vs. Base Local Separada para Reunión
+
+La **base operacional** (`docker-compose.yml`, puertos `54321`/`54322`, `.env.local`) se mantiene **sin datos ficticios**.
+Para demostraciones o reuniones se usa una **base local separada** (`docker-compose.reunion.yml`, puertos `54331`/`54332`, `.env.reunion.local`).
+
+### A. Entorno operacional local (sin datos ficticios)
 
 ```bash
-# 1. Copiar variables de entorno locales (valores ficticios de demostración)
 cp .env.example .env.local
-
-# 2. Instalar dependencias
 npm install
-
-# 3. Levantar Supabase local (Postgres en 54322, Kong API/Auth en 54321)
 npm run db:up
-
-# 4. Aplicar migraciones SQL versionadas (tablas, inmutabilidad, RPCs atómicas y RLS)
 npm run db:migrate
 
-# 5. Cargar datos ficticios de demostración (2 organizaciones y 5 usuarios demo)
-npm run db:seed
+# Crear únicamente la organización y el primer Administrador (sin datos ficticios):
+# OPERATIONAL_ADMIN_EMAIL=... OPERATIONAL_ADMIN_PASSWORD=... npm run db:bootstrap-org
 
-# 6. Iniciar la aplicación Next.js en http://127.0.0.1:3005
-npm run dev
+npm run dev   # http://127.0.0.1:3005
 ```
 
-> **Windows PowerShell:** si la política de ejecución bloquea `npm.ps1`, ejecutá `npm.cmd` (por ejemplo, `npm.cmd run dev`).
+### B. Entorno local separado para reunión / demostración y pruebas E2E
+
+```bash
+cp .env.reunion.example .env.reunion.local
+npm run reunion:up
+npm run reunion:migrate
+npm run reunion:seed
+npm run reunion:dev   # http://127.0.0.1:3007
+```
+
+> **Windows PowerShell:** si la política de ejecución bloquea `npm.ps1`, ejecutá `npm.cmd` (por ejemplo, `npm.cmd run reunion:dev`).
+> **Seguridad de acceso:** la pantalla de login nunca muestra ni autocompleta contraseñas, y la pantalla de integraciones nunca muestra sensores simulados como si fueran equipos instalados.
 
 ### Comandos útiles
 
 | Comando | Descripción |
 | --- | --- |
-| `npm run db:up` | Inicia Postgres 17 + Supabase Auth (GoTrue) + PostgREST + Kong en Docker |
-| `npm run db:down` | Detiene los contenedores locales sin borrar datos |
-| `npm run db:reset` | Reinicia la base local desde cero (borra volumen local) |
-| `npm run db:migrate` | Aplica migraciones pendientes en `supabase/migrations/` |
-| `npm run db:seed` | Crea usuarios ficticios en Auth y carga datos demo idempotentes |
-| `npm run dev` | Inicia el servidor de desarrollo en `http://127.0.0.1:3005` |
-| `npm run lint` | Ejecuta ESLint |
-| `npm run typecheck` | Ejecuta `tsc --noEmit` |
-| `npm test` | Ejecuta pruebas unitarias y pruebas E2E contra Postgres/Auth/RLS reales |
+| `npm run db:up` / `npm run db:migrate` | Levanta y migra la **base operacional limpia** (`54321`/`54322`, sin seed ficticio) |
+| `npm run db:bootstrap-org` | Crea organización + primer admin real usando variables `OPERATIONAL_ADMIN_*` |
+| `npm run reunion:up` | Levanta el stack Supabase local **separado de reunión** (`54331`/`54332`) |
+| `npm run reunion:migrate` | Aplica las 5 migraciones en la base separada de reunión |
+| `npm run reunion:seed` | Carga datos ficticios exclusivamente en la base separada de reunión (bloqueado en operacional) |
+| `npm run reunion:dev` | Inicia la app apuntando a la base de reunión en `http://127.0.0.1:3007` |
+| `npm run lint` / `npm run typecheck` | Ejecuta ESLint y `tsc --noEmit` |
+| `npm test` | Ejecuta pruebas unitarias y E2E contra la base separada de pruebas/reunión |
 | `npm run build` | Compila el build de producción de Next.js |
 
 ---
 
-## 3. Cuentas de demostración local (datos ficticios)
+## 3. Perfiles de acceso (RBAC + RLS)
 
-> **Importante:** estas credenciales existen únicamente en el seed local de demostración. Nunca reutilizar en producción.
+El sistema implementa cuatro perfiles forzados por RLS y RPC en Postgres (`admin`, `operador`, `calidad`, `consulta`):
 
-| Organización | Perfil | Correo | Contraseña |
-| --- | --- | --- | --- |
-| `AGRONORTE-DEMO` | **Administrador** | `admin@agronorte-demo.local` | `DemoAgronorte2026!` |
-| `AGRONORTE-DEMO` | **Operador** | `operador@agronorte-demo.local` | `DemoAgronorte2026!` |
-| `AGRONORTE-DEMO` | **Calidad** | `calidad@agronorte-demo.local` | `DemoAgronorte2026!` |
-| `AGRONORTE-DEMO` | **Consulta** | `consulta@agronorte-demo.local` | `DemoAgronorte2026!` |
-| `SUR-DEMO` *(aislamiento)* | **Administrador Org B** | `admin@sur-demo.local` | `DemoSur2026!` |
+- **Administrador (`admin`)**: catálogos, plantas madre, límites, retención, liberación, descarte, estorno, entregas, recepción y consulta.
+- **Operador (`operador`)**: actividades/mediciones, creación de lotes, entregas y confirmación de recepción. **No puede** liberar, descartar, retener ni estornar lotes.
+- **Calidad (`calidad`)**: inspecciones, retención/levantamiento de retención, liberación, descarte, estorno y recepción. **No puede** despachar entregas.
+- **Consulta (`consulta`)**: solo lectura (panel, trazabilidad bidireccional, etiquetas QR, CSV).
+
+*(Las cuentas ficticias de reunión existen únicamente en la base separada `.env.reunion.local` generada con `npm run reunion:seed` y nunca se exhiben en la interfaz de login.)*
 
 ---
 

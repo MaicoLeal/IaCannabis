@@ -3,7 +3,8 @@ import path from "node:path";
 import dotenv from "dotenv";
 import { Client } from "pg";
 
-dotenv.config({ path: ".env.local" });
+const envFile = process.env.ENV_FILE || ".env.local";
+dotenv.config({ path: envFile, override: true });
 dotenv.config();
 
 async function runMigrations() {

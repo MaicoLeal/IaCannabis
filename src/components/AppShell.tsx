@@ -33,7 +33,7 @@ const NAV_ITEMS = [
   { href: "/entregas", label: "Entregas", icon: Truck },
   { href: "/etiquetas", label: "Etiquetas QR", icon: Printer },
   { href: "/catalogos", label: "Catálogos", icon: Database },
-  { href: "/sensores", label: "Sensores / Cám.", icon: Radio },
+  { href: "/sensores", label: "Integraciones", icon: Radio },
 ];
 
 function ShellInner({

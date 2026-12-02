@@ -2,12 +2,29 @@ import dotenv from "dotenv";
 import { Client } from "pg";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-dotenv.config({ path: ".env.local" });
+const envFile = process.env.ENV_FILE || ".env.reunion.local";
+dotenv.config({ path: envFile, override: true });
 dotenv.config();
+
+const allowDemoSeed =
+  process.env.ALLOW_DEMO_SEED === "true" || process.argv.includes("--demo");
+if (!allowDemoSeed) {
+  console.error(
+    "[seed] BLOQUEADO: Este script carga datos ficticios solo para la base SEPARADA de reunión/pruebas. Use 'npm run reunion:seed' (o ALLOW_DEMO_SEED=true)."
+  );
+  process.exit(1);
+}
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const DATABASE_URL = process.env.DATABASE_URL;
+
+if (DATABASE_URL?.includes(":54322/") && !process.argv.includes("--force-operational")) {
+  console.error(
+    "[seed] BLOQUEADO: DATABASE_URL apunta a la base operacional (puerto 54322). Mantenga la base operacional sin datos ficticios y use la base separada de reunión (puerto 54332 / .env.reunion.local)."
+  );
+  process.exit(1);
+}
 
 interface DemoUserSpec {
   email: string;

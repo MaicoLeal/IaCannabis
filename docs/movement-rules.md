@@ -29,8 +29,10 @@ $$\text{en\_evaluacion} + \text{liberada\_disponible} + \text{descartada} + \tex
 
 Además, cada uno de los 4 estados cumple $\ge 0$.
 
-## 4. Concurrencia e Idempotencia
+## 4. Concurrencia, Retención, Recepción e Idempotencia
 
 - **Bloqueo determinístico sin deadlocks:** `rpc_create_delivery` ordena los `lot_id` ascendentemente y ejecuta `SELECT id FROM seedling_lots WHERE ... ORDER BY id ASC FOR UPDATE` antes de leer `lot_movements`. Dos entregas simultáneas sobre el mismo lote se serializan en el motor Postgres; si la suma excede el saldo liberado, la segunda falla limpiamente con `INSUFFICIENT_RELEASED_BALANCE`.
+- **Control de retención de lote (`rpc_set_lot_retention`):** Administrador o Calidad pueden retener un lote con motivo obligatorio (registrado de forma inmutable en `lot_retention_events`). Mientras `is_retained = true`, `rpc_create_delivery` bloquea cualquier intento de expedición (`LOT_RETAINED`) incluso si el lote conserva saldo en `liberada_disponible`.
+- **Expedido ≠ Recibido (`rpc_confirm_delivery_receipt`):** toda entrega nace en estado `pendiente_recepcion`. La recepción se confirma por ítem de entrega (total o parcial `0 <= received_quantity <= dispatched_quantity`). Si `received_quantity < dispatched_quantity`, el motivo de divergencia es obligatorio (`DISCREPANCY_REASON_REQUIRED` + restricción `CHECK` en Postgres) y el evento queda registrado en `delivery_receipt_events` (inmutable).
 - **Idempotencia contra doble clic y reenvíos:** Todas las operaciones críticas aceptan `idempotency_key` (obligatoria en entregas) con bloqueo transaccional `pg_advisory_xact_lock` y tabla `idempotency_records`. Un reenvío repetido devuelve el resultado original (`idempotent_replay: true`) sin volver a descontar saldo.
 - **Límites operacionales/documentales:** Si no hay límite configurado se muestra **"Sin límite configurado"**. Un límite configurado es puramente referencial y nunca reemplaza el conteo real.

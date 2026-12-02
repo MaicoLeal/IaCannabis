@@ -4,13 +4,6 @@ import React, { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Lock, Sprout } from "lucide-react";
 
-const DEMO_ACCOUNTS = [
-  { label: "Administrador", email: "admin@agronorte-demo.local", pass: "DemoAgronorte2026!" },
-  { label: "Operador", email: "operador@agronorte-demo.local", pass: "DemoAgronorte2026!" },
-  { label: "Calidad", email: "calidad@agronorte-demo.local", pass: "DemoAgronorte2026!" },
-  { label: "Consulta", email: "consulta@agronorte-demo.local", pass: "DemoAgronorte2026!" },
-];
-
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -71,7 +64,7 @@ function LoginForm() {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="usuario@agronorte-demo.local"
+              placeholder="usuario@cooperativa.org.py"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
@@ -107,28 +100,9 @@ function LoginForm() {
           </button>
         </form>
 
-        <div className="pt-4 border-t border-slate-200 space-y-2">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
-            Accesos ficticios de demostración local
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.email}
-                type="button"
-                onClick={() => {
-                  setEmail(acc.email);
-                  setPassword(acc.pass);
-                }}
-                className="px-2.5 py-2 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-left text-xs transition"
-              >
-                <div className="font-semibold text-emerald-900">{acc.label}</div>
-                <div className="text-[11px] text-slate-600 truncate">{acc.email}</div>
-              </button>
-            ))}
-          </div>
-          <p className="text-[11px] text-slate-500">
-            Los códigos QR no contienen datos personales y exigen iniciar sesión para abrir cualquier ficha.
+        <div className="pt-4 border-t border-slate-200">
+          <p className="text-xs text-slate-500 text-center">
+            Los códigos QR no contienen datos personales y exigen iniciar sesión con una cuenta autorizada para abrir cualquier ficha.
           </p>
         </div>
       </div>
